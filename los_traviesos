@@ -1,0 +1,1121 @@
+# dulceria_los_traviesos.py
+# Sistema de punto de venta - LOS TRAVIESOS (XAMPP + MySQL)
+# Ejecutar con:  streamlit run dulceria_los_traviesos.py
+
+import os
+import io
+import math
+import uuid
+import base64
+import logging
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from typing import Optional
+
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+import mysql.connector
+from mysql.connector import Error, pooling
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # dotenv opcional; si no está, se usan valores por defecto
+
+# ============================================================
+#  CONFIGURACIÓN MYSQL / XAMPP
+# ============================================================
+DB_CONFIG = {
+    "host":     os.getenv("DB_HOST", "127.0.0.1"),
+    "port":     int(os.getenv("DB_PORT", 3306)),
+    "user":     os.getenv("DB_USER", "root"),
+    "password": os.getenv("DB_PASSWORD", ""),
+    "database": os.getenv("DB_NAME", "dulceria_traviesos"),
+    "auth_plugin": "mysql_native_password",
+    "charset": "utf8mb4",
+    "use_pure": True,
+}
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", 5))
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s - %(levelname)s - %(message)s")
+logger = logging.getLogger(__name__)
+
+# ============================================================
+#  CONFIGURACIÓN GENERAL
+# ============================================================
+NEGOCIO = "LOS TRAVIESOS"
+UBICACION = "San Mateo Tequixquiac"
+LEMA = "¡La diversión más dulce para todos!"
+LOGO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+STOCK_MINIMO_DEFAULT = 15
+
+# ============================================================
+#  CATÁLOGO INICIAL
+# ============================================================
+CATALOGO = {
+    ("CHO", "Chocolates", 1.35): [
+        ("Chocolate Carlos V 18g", "Nestlé", "Pieza", 8.50, 150),
+        ("Chocolate Carlos V Caja (24 pzas)", "Nestlé", "Caja", 180.00, 20),
+        ("Pelón Pelo Rico 30g", "Hershey's", "Pieza", 7.00, 200),
+        ("Pelón Pelo Rico Caja (36 pzas)", "Hershey's", "Caja", 220.00, 15),
+        ("Kinder Sorpresa 20g", "Ferrero", "Pieza", 22.00, 80),
+        ("Ferrero Rocher (Caja 16 pzas)", "Ferrero", "Caja", 140.00, 25),
+        ("Chocoretas 50g", "Ricolino", "Bolsa", 12.00, 100),
+        ("Krankys 50g", "Ricolino", "Bolsa", 12.00, 100),
+        ("Chocolate Duvalín Trisabor", "Ricolino", "Pieza", 4.50, 250),
+        ("Duvalín Caja (18 pzas)", "Ricolino", "Caja", 72.00, 30),
+    ],
+    ("PAL", "Paletas", 1.40): [
+        ("Paleta Payaso 45g", "Ricolino", "Pieza", 14.00, 120),
+        ("Paleta Payaso Caja (10 pzas)", "Ricolino", "Caja", 125.00, 15),
+        ("Paleta Vero Mango con Chile", "Vero", "Pieza", 4.00, 300),
+        ("Bolsa Paleta Vero Mango (40 pzas)", "Vero", "Bolsa", 130.00, 20),
+        ("Paleta Pop's surtida", "Colombina", "Pieza", 3.00, 400),
+        ("Paleta Tutsi Pop Bizcocho", "Tutsi", "Pieza", 4.50, 250),
+        ("Bolsa Tutsi Pop (20 pzas)", "Tutsi", "Bolsa", 78.00, 25),
+        ("Paleta Glow Pop con Luz", "Genérica", "Pieza", 12.00, 90),
+        ("Paleta Pelon Pelo Riko Chile", "Hershey's", "Pieza", 6.00, 180),
+        ("Paleta Rockaleta", "Sonric's", "Pieza", 5.50, 200),
+    ],
+    ("GOM", "Gomitas y Caramelos", 1.40): [
+        ("Panditas Ricolino 65g", "Ricolino", "Bolsa", 13.00, 150),
+        ("Gomitas Mangus Gusano 100g", "Vero", "Bolsa", 16.00, 100),
+        ("Gomilocas Dientes 80g", "Ricolino", "Bolsa", 15.00, 110),
+        ("Skittles Original 54g", "Mars", "Pieza", 18.00, 90),
+        ("M&M's Cacahuate 49g", "Mars", "Pieza", 19.00, 85),
+        ("Caramelo Macizo Mentos 38g", "Perfetti", "Pieza", 12.00, 120),
+        ("Bolsa Aciduladitos Surtidos 500g", "Sonric's", "Bolsa", 48.00, 30),
+        ("Pulparindo Original 14g", "De La Rosa", "Pieza", 3.50, 350),
+        ("Pulparindo Caja (20 pzas)", "De La Rosa", "Caja", 62.00, 40),
+        ("Lucas Muecas Chamoy", "Mars", "Pieza", 11.00, 140),
+    ],
+    ("BOT", "Botanas y Frituras", 1.30): [
+        ("Papas Sabritas Sal 45g", "Sabritas", "Bolsa", 16.00, 100),
+        ("Doritos Nacho 58g", "Sabritas", "Bolsa", 16.00, 120),
+        ("Ruffles Queso 50g", "Sabritas", "Bolsa", 16.00, 110),
+        ("Takis Fuego 56g", "Barcel", "Bolsa", 15.00, 150),
+        ("Chips Fuego 60g", "Barcel", "Bolsa", 17.00, 90),
+        ("Churrumais con Limón 185g", "Sabritas", "Bolsa", 22.00, 70),
+        ("Cacahuates Nishikawa 200g", "Nishikawa", "Bolsa", 24.00, 80),
+        ("Cacahuates Japoneses Karate 50g", "Barcel", "Bolsa", 9.00, 130),
+        ("Palomitas Act II Mantequilla 85g", "Act II", "Pieza", 14.00, 100),
+        ("Papas Cheetos Torciditos 52g", "Sabritas", "Bolsa", 13.50, 130),
+    ],
+    ("MAZ", "Mazapanes y Tradicionales", 1.35): [
+        ("Mazapán De La Rosa Original 28g", "De La Rosa", "Pieza", 4.50, 300),
+        ("Mazapán De La Rosa Caja (30 pzas)", "De La Rosa", "Caja", 115.00, 25),
+        ("Mazapán con Cobertura Chocolate", "De La Rosa", "Pieza", 7.00, 180),
+        ("Obleas con Cajeta Las Glorias", "Las Glorias", "Pieza", 9.00, 100),
+        ("Glorias de Linares (Bolsa 10 pzas)", "Sevillanas", "Bolsa", 65.00, 30),
+        ("Tamarindo Pelonetes 40g", "Hershey's", "Bolsa", 11.00, 120),
+        ("Cocada Tradicional 80g", "Artesanal", "Pieza", 12.00, 60),
+        ("Ate de Membrillo 100g", "Local", "Pieza", 15.00, 50),
+        ("Borrachitos Surtidos 250g", "Tradicional", "Caja", 35.00, 40),
+        ("Camotes de Puebla (Caja)", "Tradicional", "Caja", 45.00, 30),
+    ],
+    ("BEB", "Bebidas y Refrescos", 1.30): [
+        ("Coca-Cola Original 600ml NR", "Coca-Cola", "Pieza", 15.00, 120),
+        ("Coca-Cola Lata 355ml", "Coca-Cola", "Pieza", 14.00, 90),
+        ("Jumex Durazno 450ml Glass", "Jumex", "Pieza", 13.00, 80),
+        ("Boing de Mango 500ml Tetra", "Pascual", "Pieza", 12.00, 100),
+        ("Boing de Guayaba 355ml Cristal", "Pascual", "Pieza", 11.00, 80),
+        ("Agua Ciel 1 Litro", "Coca-Cola", "Pieza", 9.00, 100),
+        ("Electrolit Fresa 625ml", "Laboratorios Pisa", "Pieza", 23.00, 60),
+        ("Monster Energy 473ml", "Monster", "Pieza", 34.00, 50),
+        ("Peñafiel Naranjada 600ml", "Keurig Dr Pepper", "Pieza", 12.50, 80),
+        ("Jarrito Tamarindo 600ml", "Jarritos", "Pieza", 11.00, 90),
+    ],
+    ("PIÑ", "Piñatas y Fiestas", 1.50): [
+        ("Piñata de Estrella Mediana", "Artesanal", "Pieza", 85.00, 15),
+        ("Piñata de Personaje Infantil", "Artesanal", "Pieza", 120.00, 10),
+        ("Paquete de Globos Surtidos (50 pzas)", "Payaso", "Bolsa", 45.00, 40),
+        ("Velas de Cumpleaños Mágicas", "Fiesta", "Caja", 15.00, 60),
+        ("Serpentina Multicolor (5 rollos)", "Fiesta", "Paquete", 18.00, 50),
+        ("Bolsas para Dulces Personajes (10 pzas)", "Genérica", "Paquete", 22.00, 70),
+        ("Confeti Multicolores 250g", "Genérica", "Bolsa", 16.00, 45),
+        ("Pajillas/Popotes Neón (100 pzas)", "Genérica", "Paquete", 20.00, 50),
+        ("Vasos Desechables #8 (25 pzas)", "Dart", "Paquete", 25.00, 60),
+        ("Platos Desechables Pasteleros (25 pzas)", "Dart", "Paquete", 28.00, 60),
+    ],
+}
+
+def generar_catalogo():
+    filas = []
+    for (prefijo, categoria, margen), productos in CATALOGO.items():
+        for n, (nombre, marca, unidad, costo, stock) in enumerate(productos, start=1):
+            precio = math.ceil(costo * margen)
+            minimo = max(5, round(stock * 0.2))
+            filas.append((f"{prefijo}-{n:03d}", nombre, categoria, marca, unidad,
+                          stock, minimo, float(costo), float(precio)))
+    return filas
+
+@st.cache_data(show_spinner=False)
+def logo_data_uri(tam=120):
+    if not os.path.exists(LOGO_PATH):
+        return ""
+    from PIL import Image
+    img = Image.open(LOGO_PATH).convert("RGB")
+    img.thumbnail((tam, tam))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+# ============================================================
+#  CAPA DE BASE DE DATOS (XAMPP + pool + auto-creación)
+# ============================================================
+class DB:
+    _pool: Optional[pooling.MySQLConnectionPool] = None
+
+    @classmethod
+    def inicializar(cls):
+        if cls._pool is not None:
+            return
+        cls._crear_bd_si_no_existe()
+        try:
+            cls._pool = pooling.MySQLConnectionPool(
+                pool_name="traviesos_pool",
+                pool_size=DB_POOL_SIZE,
+                pool_reset_session=True,
+                **DB_CONFIG,
+            )
+            logger.info("Pool MySQL (XAMPP) inicializado.")
+        except Error as e:
+            logger.error(f"Error creando pool: {e}")
+            st.error(
+                f"❌ **No se pudo conectar a MySQL.**\n\n"
+                f"Error: `{e}`\n\n"
+                f"**Revisa:**\n"
+                f"1. XAMPP → MySQL debe estar en verde (Start).\n"
+                f"2. Puerto 3306 libre (o el que uses).\n"
+                f"3. Usuario `{DB_CONFIG['user']}` y contraseña correctos.\n"
+                f"4. Si tu XAMPP usa puerto 3307, crea `.env` con `DB_PORT=3307`."
+            )
+            raise
+
+    @staticmethod
+    def _crear_bd_si_no_existe():
+        cfg = {k: v for k, v in DB_CONFIG.items() if k != "database"}
+        try:
+            conn = mysql.connector.connect(**cfg)
+            cur = conn.cursor()
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{DB_CONFIG['database']}` "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+            conn.commit()
+            cur.close()
+            conn.close()
+            logger.info(f"BD `{DB_CONFIG['database']}` lista.")
+        except Error as e:
+            logger.error(f"Error creando BD: {e}")
+            st.error(
+                f"❌ **No se pudo crear/verificar la BD `{DB_CONFIG['database']}`.**\n\n"
+                f"Error: `{e}`\n\n"
+                f"Verifica que MySQL de XAMPP esté encendido."
+            )
+            raise
+
+    @classmethod
+    @contextmanager
+    def cursor(cls, dictionary: bool = True, commit: bool = True):
+        if cls._pool is None:
+            cls.inicializar()
+        conn = None
+        cur = None
+        try:
+            conn = cls._pool.get_connection()
+            if not conn.is_connected():
+                conn.reconnect(attempts=2, delay=1)
+            cur = conn.cursor(dictionary=dictionary)
+            yield cur
+            if commit:
+                conn.commit()
+        except Error as e:
+            if conn:
+                try:
+                    conn.rollback()
+                except Error:
+                    pass
+            logger.error(f"Error SQL: {e}")
+            raise
+        finally:
+            if cur:
+                cur.close()
+            if conn and conn.is_connected():
+                conn.close()
+
+
+def init_db():
+    DB.inicializar()
+    ddl = [
+        """CREATE TABLE IF NOT EXISTS inventario (
+            sku        VARCHAR(20) PRIMARY KEY,
+            producto   VARCHAR(150) NOT NULL,
+            categoria  VARCHAR(60),
+            marca      VARCHAR(80),
+            unidad     VARCHAR(30),
+            stock      INT NOT NULL DEFAULT 0,
+            stock_min  INT NOT NULL DEFAULT 15,
+            p_compra   DECIMAL(10,2) NOT NULL DEFAULT 0,
+            p_venta    DECIMAL(10,2) NOT NULL DEFAULT 0,
+            INDEX idx_cat (categoria),
+            INDEX idx_stock (stock)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS ventas (
+            id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+            transaccion_id VARCHAR(20) NOT NULL,
+            fecha          DATE NOT NULL,
+            hora           VARCHAR(8) NOT NULL,
+            sku            VARCHAR(20) NOT NULL,
+            producto       VARCHAR(150),
+            categoria      VARCHAR(60),
+            cantidad       INT NOT NULL,
+            p_compra       DECIMAL(10,2) NOT NULL,
+            p_venta        DECIMAL(10,2) NOT NULL,
+            total          DECIMAL(10,2) NOT NULL,
+            estado         VARCHAR(20) DEFAULT 'COMPLETADA',
+            INDEX idx_trans (transaccion_id),
+            INDEX idx_fecha (fecha)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS compras (
+            id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+            compra_id  VARCHAR(20) NOT NULL,
+            fecha      DATE NOT NULL,
+            hora       VARCHAR(8) NOT NULL,
+            proveedor  VARCHAR(120),
+            sku        VARCHAR(20) NOT NULL,
+            producto   VARCHAR(150),
+            cantidad   INT NOT NULL,
+            costo      DECIMAL(10,2) NOT NULL,
+            total      DECIMAL(10,2) NOT NULL,
+            INDEX idx_compra (compra_id),
+            INDEX idx_fecha (fecha)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+        """CREATE TABLE IF NOT EXISTS apartados (
+            id        VARCHAR(20) PRIMARY KEY,
+            cliente   VARCHAR(120) NOT NULL,
+            telefono  VARCHAR(30),
+            fecha     DATE NOT NULL,
+            sku       VARCHAR(20) NOT NULL,
+            producto  VARCHAR(150),
+            cantidad  INT NOT NULL,
+            anticipo  DECIMAL(10,2) DEFAULT 0,
+            total     DECIMAL(10,2) NOT NULL,
+            estado    VARCHAR(20) DEFAULT 'ACTIVO',
+            INDEX idx_estado (estado)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
+    ]
+    with DB.cursor(dictionary=False) as cur:
+        for sql in ddl:
+            cur.execute(sql)
+        cur.execute("SELECT COUNT(*) FROM inventario")
+        if cur.fetchone()[0] == 0:
+            catalogo = generar_catalogo()
+            cur.executemany(
+                """INSERT INTO inventario
+                   (sku, producto, categoria, marca, unidad, stock, stock_min, p_compra, p_venta)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                catalogo,
+            )
+            logger.info(f"Catálogo inicial insertado: {len(catalogo)} productos.")
+
+
+def run_query(query: str, params: tuple = ()) -> int:
+    with DB.cursor(dictionary=False) as cur:
+        cur.execute(query, params)
+        return cur.rowcount
+
+
+def get_df(query: str, params: tuple = ()) -> pd.DataFrame:
+    try:
+        with DB.cursor(dictionary=True) as cur:
+            cur.execute(query, params)
+            rows = cur.fetchall()
+        return pd.DataFrame(rows)
+    except Error as e:
+        logger.error(f"Error en get_df: {e}")
+        st.error(f"Error consultando BD: {e}")
+        return pd.DataFrame()
+
+
+def registrar_venta(items: list, t_id: str):
+    now = datetime.now()
+    fecha, hora = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
+    with DB.cursor(dictionary=False) as cur:
+        skus = tuple({i['sku'] for i in items})
+        ph = ",".join(["%s"] * len(skus))
+        cur.execute(f"SELECT sku, stock FROM inventario WHERE sku IN ({ph})", skus)
+        stock_actual = {r[0]: r[1] for r in cur.fetchall()}
+        for i in items:
+            if i['sku'] not in stock_actual:
+                raise ValueError(f"SKU {i['sku']} no existe.")
+            if stock_actual[i['sku']] < i['cantidad']:
+                raise ValueError(f"Stock insuficiente para {i['producto']}.")
+        cur.executemany(
+            """INSERT INTO ventas
+               (transaccion_id, fecha, hora, sku, producto, categoria,
+                cantidad, p_compra, p_venta, total, estado)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'COMPLETADA')""",
+            [(t_id, fecha, hora, i['sku'], i['producto'], i['categoria'],
+              i['cantidad'], i['p_compra'], i['precio'], i['subtotal'])
+             for i in items],
+        )
+        cur.executemany(
+            "UPDATE inventario SET stock = stock - %s WHERE sku = %s",
+            [(i['cantidad'], i['sku']) for i in items],
+        )
+
+
+def registrar_compra(items: list, c_id: str, proveedor: str, actualizar_costo: bool = True):
+    now = datetime.now()
+    fecha, hora = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
+    consolidado = {}
+    for i in items:
+        if i['sku'] in consolidado:
+            cons = consolidado[i['sku']]
+            cons['cantidad'] += i['cantidad']
+            cons['subtotal'] += i['subtotal']
+            cons['costo'] = cons['subtotal'] / cons['cantidad']
+        else:
+            consolidado[i['sku']] = dict(i)
+    with DB.cursor(dictionary=False) as cur:
+        cur.executemany(
+            """INSERT INTO compras
+               (compra_id, fecha, hora, proveedor, sku, producto, cantidad, costo, total)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            [(c_id, fecha, hora, proveedor, i['sku'], i['producto'],
+              i['cantidad'], i['costo'], i['subtotal'])
+             for i in consolidado.values()],
+        )
+        if actualizar_costo:
+            cur.executemany(
+                "UPDATE inventario SET stock = stock + %s, p_compra = %s WHERE sku = %s",
+                [(i['cantidad'], i['costo'], i['sku']) for i in consolidado.values()],
+            )
+        else:
+            cur.executemany(
+                "UPDATE inventario SET stock = stock + %s WHERE sku = %s",
+                [(i['cantidad'], i['sku']) for i in consolidado.values()],
+            )
+
+# ============================================================
+#  CONSULTAS CACHEADAS
+# ============================================================
+@st.cache_data(ttl=15, show_spinner=False)
+def productos_bajos(skus: Optional[tuple] = None) -> pd.DataFrame:
+    q = "SELECT sku, producto, stock, stock_min, unidad FROM inventario WHERE stock <= stock_min"
+    params: tuple = ()
+    if skus:
+        ph = ",".join(["%s"] * len(skus))
+        q += f" AND sku IN ({ph})"
+        params = tuple(skus)
+    return get_df(q + " ORDER BY stock, producto", params)
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _df_inventario() -> pd.DataFrame:
+    return get_df("SELECT * FROM inventario ORDER BY categoria, producto")
+
+
+def invalidar_cache():
+    productos_bajos.clear()
+    _df_inventario.clear()
+
+# ============================================================
+#  TICKETS
+# ============================================================
+def generar_ticket_html(titulo, id_doc, items, total, cliente=None, anticipo=None,
+                        recibido=None, fecha=None, tercero="Cliente",
+                        pie="¡Gracias por su compra dulcera!"):
+    fecha = fecha or datetime.now().strftime("%d/%m/%Y %H:%M")
+    _uri = logo_data_uri(140)
+    img_logo = f'<img src="{_uri}" style="width:90px;"><br>' if _uri else ''
+    filas, n_art = "", 0
+    for it in items:
+        cant = int(it['cantidad'])
+        unit = it.get('precio') or it.get('costo')
+        if unit is None:
+            unit = it['subtotal'] / cant if cant else 0
+        n_art += cant
+        filas += (f"<tr><td colspan='2' style='padding-top:5px;'>{it['producto']}</td></tr>"
+                  f"<tr><td>&nbsp;&nbsp;{cant} x ${unit:,.2f}</td>"
+                  f"<td align='right'>${it['subtotal']:,.2f}</td></tr>")
+    extra_cli = f'<p style="font-size:11px; margin:2px 0;"><b>{tercero}:</b> {cliente}</p>' if cliente else ''
+    extra_ant = (f'<p style="font-size:11px; margin:2px 0;"><b>Anticipo:</b> ${anticipo:,.2f}<br>'
+                 f'<b>Resta por pagar:</b> ${total - anticipo:,.2f}</p>') if anticipo else ''
+    extra_pago = (f'<p style="font-size:11px; margin:2px 0;"><b>Efectivo:</b> ${recibido:,.2f}<br>'
+                  f'<b>Cambio:</b> ${recibido - total:,.2f}</p>') if recibido and recibido >= total else ''
+    return f"""
+    <div class="ticket" style="font-family: 'Comic Sans MS', 'Courier New', monospace; width: 270px; padding: 10px; background: #fff8fa; color: #222; border: 2px dashed #ff007f;">
+        <center>{img_logo}
+        <h3 style="margin:2px 0; color:#ff007f;">🍬 {NEGOCIO} 🍭</h3>
+        <p style="font-size:11px; margin:0;">{UBICACION}</p>
+        <p style="font-size:11px; margin:0; color:#8e44ad;"><i>{LEMA}</i></p></center>
+        <hr style="border:0; border-top:1px dashed #ff007f;">
+        <p style="font-size:11px; margin:2px 0;"><b>{titulo}</b><br><b>Folio:</b> #{id_doc}<br><b>Fecha:</b> {fecha}</p>
+        {extra_cli}
+        <hr style="border:0; border-top:1px dashed #ff007f;">
+        <table style="width:100%; font-size:11px; border-collapse:collapse;">{filas}</table>
+        <hr style="border:0; border-top:1px dashed #ff007f;">
+        <p style="font-size:11px; margin:2px 0;">Artículos dulces: {n_art}</p>
+        <h3 align="right" style="margin:4px 0; color:#ff007f;">TOTAL: ${total:,.2f}</h3>
+        {extra_pago}{extra_ant}
+        <hr style="border:0; border-top:1px dashed #ff007f;">
+        <center><p style="font-size:11px; margin:2px 0; color:#ff007f;"><b>{pie}</b></p></center>
+    </div>
+    """
+
+
+def documento_ticket(html, auto=False):
+    script = "<script>setTimeout(function(){ window.print(); }, 600);</script>" if auto else ""
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>Ticket {NEGOCIO}</title>
+    <style>
+      body {{ margin:0; background:#fef0f5; font-family: Arial, sans-serif; }}
+      .barra {{ text-align:center; padding:8px 0; }}
+      .barra button {{ background:#ff007f; color:#fff; border:2px solid #8e44ad; border-radius:20px;
+                       padding:8px 18px; font-weight:700; cursor:pointer; font-size:14px; box-shadow:0 3px 6px rgba(0,0,0,0.1); }}
+      .papel {{ display:flex; justify-content:center; padding-bottom:10px; }}
+      @page {{ size: 80mm auto; margin: 2mm; }}
+      @media print {{
+        .barra {{ display:none; }}
+        body {{ background:#fff; }}
+        .ticket {{ border:none !important; }}
+      }}
+    </style></head><body>
+    <div class="barra"><button onclick="window.print()">🖨️ Imprimir Ticket</button></div>
+    <div class="papel">{html}</div>
+    {script}
+    </body></html>"""
+
+
+def preparar_ticket(titulo, id_doc, items, total, cliente=None, anticipo=None,
+                    recibido=None, skus=None, tercero="Cliente",
+                    pie="¡Gracias por su compra dulcera!"):
+    alertas = productos_bajos(skus).to_dict("records") if skus else []
+    st.session_state.ticket_a_imprimir = {
+        'titulo': titulo, 'id': id_doc, 'n': len(items),
+        'extra': bool(anticipo or recibido),
+        'html': generar_ticket_html(titulo, id_doc, items, total, cliente, anticipo,
+                                    recibido, tercero=tercero, pie=pie),
+        'alertas': alertas, 'auto': True,
+    }
+
+
+def panel_ticket():
+    t = st.session_state.get('ticket_actual')
+    if not t:
+        return
+    auto = t.get('auto', False) and st.session_state.get('auto_imprimir', True)
+    alto = 440 + 42 * t['n'] + (70 if t.get('extra') else 0)
+    with st.container(border=True):
+        st.subheader(f"🧾 {t['titulo']} #{t['id']}")
+        c1, c2 = st.columns(2)
+        with c1:
+            components.html(documento_ticket(t['html'], auto=auto), height=alto, scrolling=True)
+        with c2:
+            st.success("¡Operación dulce registrada correctamente! 🍬")
+            if t.get('alertas'):
+                lista = "\n".join(
+                    f"- **{a['producto']}**: quedan {a['stock']} {a['unidad']}(s) (mínimo {a['stock_min']})"
+                    for a in t['alertas'])
+                st.warning("⚠️ **Alerta de golosinas con stock bajo**:\n" + lista)
+            st.caption("Si no se abre la ventana de impresión, usa el botón 🖨️ arriba del ticket.")
+            st.download_button("⬇️ Descargar ticket (HTML)", documento_ticket(t['html']),
+                               file_name=f"ticket_{t['id']}.html",
+                               mime="text/html", use_container_width=True)
+            if st.button("✖️ Cerrar ticket", use_container_width=True):
+                st.session_state.ticket_actual = None
+                st.rerun()
+    if t.get('auto'):
+        t['auto'] = False
+        st.session_state.ticket_actual = t
+
+
+def alerta_stock_sidebar():
+    bajos = productos_bajos()
+    st.sidebar.markdown("---")
+    caja = ("padding:8px 10px; border-radius:12px; font-weight:700; margin-bottom:6px; text-align:center;")
+    
+    # CORRECCIÓN AQUÍ: Validar que no esté vacío y que tenga la columna stock
+    if bajos.empty or 'stock' not in bajos.columns:
+        st.sidebar.markdown(f"<div style='background:#2ecc71; color:#fff; {caja}'>✅ ¡Dulcería surtida!</div>", unsafe_allow_html=True)
+        return
+        
+    agot = int((bajos['stock'] <= 0).sum())
+    bajo = len(bajos) - agot
+    html = ""
+    if agot:
+        html += f"<div style='background:#e74c3c; color:#fff; {caja}'>🔴 {agot} dulce(s) agotado(s)</div>"
+    if bajo:
+        html += f"<div style='background:#f1c40f; color:#2c3e50; {caja}'>🟡 {bajo} con stock bajo</div>"
+    st.sidebar.markdown(html, unsafe_allow_html=True)
+    with st.sidebar.expander("Ver golosinas"):
+        for r in bajos.head(20).itertuples():
+            icono = '🔴' if r.stock <= 0 else '🟡'
+            st.write(f"{icono} {r.producto}: **{r.stock}** (mín. {r.stock_min})")
+        if len(bajos) > 20:
+            st.caption(f"... y {len(bajos) - 20} más en Inventario")
+
+# ============================================================
+#  INICIALIZACIÓN
+# ============================================================
+try:
+    from PIL import Image as _Img
+    _icono = _Img.open(LOGO_PATH) if os.path.exists(LOGO_PATH) else "🍬"
+except Exception:
+    _icono = "🍬"
+
+st.set_page_config(page_title="Los Traviesos", page_icon=_icono, layout="wide")
+
+# Inicializar BD (solo una vez por sesión)
+if 'db_iniciada' not in st.session_state:
+    try:
+        init_db()
+        st.session_state.db_iniciada = True
+    except Exception as e:
+        st.error(f"❌ No se pudo inicializar la base de datos: {e}")
+        st.stop()
+
+if 'carrito' not in st.session_state:
+    st.session_state.carrito = []
+if 'ticket_a_imprimir' not in st.session_state:
+    st.session_state.ticket_a_imprimir = None
+if 'carrito_compra' not in st.session_state:
+    st.session_state.carrito_compra = []
+if 'ticket_actual' not in st.session_state:
+    st.session_state.ticket_actual = None
+
+# ============================================================
+#  ESTILO VISUAL
+# ============================================================
+CAT_COLORES = {
+    "Chocolates": "#D7CCC8", "Paletas": "#FFCDD2", "Gomitas y Caramelos": "#F8BBD0",
+    "Botanas y Frituras": "#FFE0B2", "Mazapanes y Tradicionales": "#FFF9C4",
+    "Bebidas y Refrescos": "#B2EBF2", "Piñatas y Fiestas": "#E1BEE7",
+}
+
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600;700&family=Grandstander:wght@700;800&display=swap');
+.stApp { background: linear-gradient(135deg, #fef2f4 0%, #f7f0ff 100%); font-family: 'Fredoka', sans-serif; }
+.block-container { padding-top: 1rem; }
+.top-banner { background: linear-gradient(90deg, #ff007f 0%, #8e44ad 100%); color:#fff; padding:14px 24px; border-radius:15px 15px 0 0;
+    display:flex; align-items:center; justify-content:space-between; box-shadow: 0 4px 15px rgba(255, 0, 127, 0.3); }
+.top-banner .tb-left { display:flex; align-items:center; gap:16px; }
+.top-banner img { width:70px; height:70px; border-radius:50%; border:3px solid #ffeb3b; object-fit:cover; }
+.top-banner .tb-name { font-family:'Grandstander', cursive; font-size:2.2rem; letter-spacing:1px; line-height:1; text-shadow: 2px 2px 0px #8e44ad; }
+.top-banner .tb-name b { color:#ffeb3b; font-weight:800; }
+.top-banner .tb-lema { font-family:'Fredoka', sans-serif; color:#ffe0f0; font-size:1rem; font-weight: 600; }
+.top-banner .tb-right { text-align:right; color:#f3e5f5; font-size:.9rem; }
+.top-banner .tb-right b { color:#ffeb3b; letter-spacing:1px; }
+.hazard { height:10px; border-radius:0 0 15px 15px; margin-bottom:20px;
+    background: repeating-linear-gradient(45deg, #ffeb3b 0 15px, #ff007f 15px 30px, #00d2ff 30px 45px); }
+.pg-title { font-family:'Grandstander', cursive; font-size:2.5rem; letter-spacing:1px;
+    color:#ff007f; margin:.2rem 0 0; line-height:1.1; text-shadow: 1px 1px 0px #8e44ad; }
+.pg-line { height:6px; width:120px; background: linear-gradient(90deg, #ff007f, #ffeb3b); margin:4px 0 20px; border-radius:10px; }
+.stApp h3 { color:#8e44ad !important; font-family:'Grandstander', cursive !important; font-weight:700 !important;
+    border-bottom:3px solid #ff007f; padding-bottom:4px; }
+section[data-testid="stSidebar"] { background:#3a1c5d; }
+section[data-testid="stSidebar"] img { border-radius:15px; border:3px solid #ffeb3b; }
+section[data-testid="stSidebar"] h1 { color:#ffeb3b !important; font-family:'Grandstander', cursive;
+    letter-spacing:1px; font-size:2rem !important; }
+section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] p { color:#f3e5f5 !important; font-weight: 600; }
+section[data-testid="stSidebar"] div[role="radiogroup"] label {
+    padding:10px 14px; border-radius:12px; margin-bottom:5px; width:100%; transition: all 0.3s; }
+section[data-testid="stSidebar"] div[role="radiogroup"] label:hover { background:#532883; }
+section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) { background: linear-gradient(90deg, #ff007f, #ff4081); }
+section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) * { color:#fff !important; font-weight:800; }
+.stTabs [data-baseweb="tab-list"] { gap:6px; border-bottom:4px solid #ff007f; }
+.stTabs [data-baseweb="tab"] { background:#e1bee7; color:#3a1c5d; border-radius:10px 10px 0 0;
+    padding:8px 20px; font-weight:700; font-family:'Fredoka', sans-serif; }
+.stTabs [aria-selected="true"] { background:#ff007f; color:#fff; }
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display:none; }
+.stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
+    border-radius:20px; border:2px solid #ff007f; color:#ff007f; background:#fff; font-weight:700;
+    box-shadow: 0 3px 6px rgba(0,0,0,0.05); transition: all 0.2s ease-in-out; }
+.stButton > button:hover, .stDownloadButton > button:hover,
+[data-testid="stFormSubmitButton"] > button:hover { background:#ffe6f2; border-color:#8e44ad; color:#8e44ad; transform: translateY(-2px); }
+button[kind="primary"], button[data-testid="stBaseButton-primary"],
+button[data-testid="stBaseButton-primaryFormSubmit"] {
+    background: linear-gradient(90deg, #ff007f, #ff4081) !important; color:#fff !important; border:2px solid #8e44ad !important; }
+button[kind="primary"]:hover, button[data-testid="stBaseButton-primary"]:hover {
+    background: linear-gradient(90deg, #d8006f, #e91e63) !important; box-shadow: 0 4px 12px rgba(255, 0, 127, 0.4); }
+div[data-testid="stMetric"] { background:#fff; border-radius:15px; padding:16px 20px;
+    border-left:8px solid #ff007f; box-shadow:0 4px 10px rgba(0,0,0,.08); }
+div[data-testid="stMetric"] * { color:#3a1c5d !important; font-family:'Fredoka', sans-serif; }
+[data-testid="stColumn"]:nth-child(2) div[data-testid="stMetric"],
+[data-testid="column"]:nth-child(2) div[data-testid="stMetric"] { border-left-color:#8e44ad; }
+[data-testid="stColumn"]:nth-child(3) div[data-testid="stMetric"],
+[data-testid="column"]:nth-child(3) div[data-testid="stMetric"] { border-left-color:#00d2ff; }
+div[data-testid="stTable"] thead tr th { background:#8e44ad !important; color:#fff !important; font-family:'Fredoka', sans-serif; }
+div[data-testid="stTable"] tbody tr:nth-child(even) { background:#fbf0f8; }
+div[data-baseweb="input"]:focus-within, div[data-baseweb="select"]:focus-within > div { border-color:#ff007f !important; }
+</style>
+""", unsafe_allow_html=True)
+
+_logo = logo_data_uri(140)
+_img = f"<img src='{_logo}'>" if _logo else ""
+_partes = NEGOCIO.split(" ", 1)
+_nombre = f"{_partes[0]} <b>{_partes[1]}</b>" if len(_partes) > 1 else NEGOCIO
+st.markdown(
+    f"<div class='top-banner'><div class='tb-left'>{_img}<div>"
+    f"<div class='tb-name'>🍬 {_nombre} 🍭</div><div class='tb-lema'>{LEMA}</div></div></div>"
+    f"<div class='tb-right'><b>{UBICACION.upper()}</b><br>Punto de venta dulce · {datetime.now().strftime('%d/%m/%Y')}</div></div>"
+    "<div class='hazard'></div>",
+    unsafe_allow_html=True)
+
+def titulo_pagina(texto):
+    st.markdown(f"<div class='pg-title'>{texto}</div><div class='pg-line'></div>", unsafe_allow_html=True)
+
+def estilo_tabla(styler, subset, funcion):
+    try:
+        return styler.map(funcion, subset=subset)
+    except AttributeError:
+        return styler.applymap(funcion, subset=subset)
+
+# ============================================================
+#  NAVEGACIÓN
+# ============================================================
+if os.path.exists(LOGO_PATH):
+    st.sidebar.image(LOGO_PATH, use_container_width=True)
+else:
+    st.sidebar.title("🍬 " + NEGOCIO)
+menu = ["📦 Dulce Inventario", "🛒 Punto de Venta Dulce", "🚚 Compras a Proveedor",
+        "📝 Apartados de Dulces", "📊 Corte de Caja", "📉 Historial",
+        "🛠 Admin Dulcería"]
+choice = st.sidebar.radio("Menú", menu, label_visibility="collapsed")
+
+alerta_stock_sidebar()
+st.sidebar.checkbox("🖨️ Imprimir ticket automáticamente", value=True, key="auto_imprimir")
+
+if st.session_state.ticket_a_imprimir:
+    st.session_state.ticket_actual = st.session_state.ticket_a_imprimir
+    st.session_state.ticket_a_imprimir = None
+
+# ============================================================
+#  1. INVENTARIO
+# ============================================================
+if choice == "📦 Dulce Inventario":
+    titulo_pagina("Inventario de Golosinas y Dulces")
+    _b = productos_bajos()
+    
+    # CORRECCIÓN AQUÍ: Validar que no esté vacío y que tenga la columna stock
+    if not _b.empty and 'stock' in _b.columns:
+        _ag, _lo = _b[_b['stock'] <= 0], _b[_b['stock'] > 0]
+    else:
+        _ag, _lo = pd.DataFrame(), pd.DataFrame()
+        
+    if not _ag.empty:
+        st.error("🔴 **Dulces agotados:** " + ", ".join(_ag['producto'].head(6)) + (f" y {len(_ag) - 6} más" if len(_ag) > 6 else ""))
+    if not _lo.empty:
+        st.warning("🟡 **Stock bajo de dulces:** " + ", ".join(_lo['producto'].head(6)) + (f" y {len(_lo) - 6} más" if len(_lo) > 6 else ""))
+    df = _df_inventario().copy()
+
+    f1, f2, f3 = st.columns([2, 2, 1])
+    cats = ["Todas"] + sorted(df['categoria'].unique().tolist()) if not df.empty else ["Todas"]
+    cat_sel = f1.selectbox("Categoría dulce", cats)
+    busqueda = f2.text_input("Buscar golosina (nombre, marca o SKU)")
+    solo_bajo = f3.checkbox("Solo stock bajo")
+
+    if cat_sel != "Todas": df = df[df['categoria'] == cat_sel]
+    if busqueda:
+        b = busqueda.lower()
+        df = df[df['producto'].str.lower().str.contains(b) | df['marca'].str.lower().str.contains(b) | df['sku'].str.lower().str.contains(b)]
+    if solo_bajo: df = df[df['stock'] <= df['stock_min']]
+
+    bajos_n = len(_b)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Golosinas mostradas", len(df))
+    m2.metric("Dulces con stock bajo", int(bajos_n))
+    m3.metric("Valor del inventario (costo)", f"${(df['stock'] * df['p_compra']).sum():,.2f}" if not df.empty else "$0.00")
+
+    def semaforo(row):
+        estilos = [""] * len(row)
+        i = list(row.index).index("stock")
+        if row['stock'] <= 0: estilos[i] = "background-color:#f8d7da; color:#842029; font-weight:700"
+        elif row['stock'] <= row['stock_min']: estilos[i] = "background-color:#fff3cd; color:#664d03; font-weight:700"
+        else: estilos[i] = "background-color:#d1e7dd; color:#0f5132; font-weight:700"
+        return estilos
+
+    st.caption("🟢 Surtido suficiente   🟡 Poco stock   🔴 Dulce Agotado")
+    sty = df.style.apply(semaforo, axis=1).format({'p_compra': '${:,.2f}', 'p_venta': '${:,.2f}'})
+    sty = estilo_tabla(sty, ['categoria'], lambda v: f"background-color:{CAT_COLORES.get(v, '#fff')}; font-weight:600")
+    st.dataframe(sty, width='stretch', hide_index=True)
+
+    st.subheader("🔔 Lista de reabastecimiento")
+    reposicion = get_df("SELECT sku, producto, categoria, marca, unidad, stock, stock_min, p_compra FROM inventario WHERE stock <= stock_min ORDER BY stock, producto")
+    if reposicion.empty:
+        st.success("¡Excelente! No hay golosinas por reponer.")
+    else:
+        reposicion['estado'] = reposicion['stock'].apply(lambda v: "AGOTADO" if v <= 0 else "BAJO")
+        reposicion['sugerido'] = (reposicion['stock_min'] * 2 - reposicion['stock']).clip(lower=1)
+        reposicion['costo_estimado'] = reposicion['sugerido'] * reposicion['p_compra']
+        st.caption("Cantidad sugerida = lo necesario para reponer el inventario al doble del mínimo.")
+        r1, r2 = st.columns(2)
+        r1.metric("Productos por pedir", len(reposicion))
+        r2.metric("Inversión dulce estimada", f"${reposicion['costo_estimado'].sum():,.2f}")
+        cols = ['estado', 'sku', 'producto', 'marca', 'unidad', 'stock', 'stock_min', 'sugerido', 'costo_estimado']
+        sty_r = reposicion[cols].style.format({'costo_estimado': '${:,.2f}'})
+        sty_r = estilo_tabla(sty_r, ['estado'], lambda v: "background-color:#f8d7da; color:#842029; font-weight:700" if v == "AGOTADO" else "background-color:#fff3cd; color:#664d03; font-weight:700")
+        st.dataframe(sty_r, width='stretch', hide_index=True)
+        st.download_button("⬇️ Descargar lista de reabastecimiento (CSV)", reposicion[cols].to_csv(index=False).encode("utf-8-sig"), file_name=f"reabastecimiento_dulceros_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv")
+
+# ============================================================
+#  2. PUNTO DE VENTA
+# ============================================================
+elif choice == "🛒 Punto de Venta Dulce":
+    titulo_pagina("Nueva Venta Dulce")
+    panel_ticket()
+    df_inv = get_df("SELECT * FROM inventario WHERE stock > 0 ORDER BY categoria, producto")
+
+    if df_inv.empty:
+        st.warning("No hay dulces ni golosinas con existencias.")
+    else:
+        c1, c2 = st.columns(2)
+        with c1:
+            st.subheader("Selección de Golosinas")
+            cat_sel = st.selectbox("Categoría", sorted(df_inv['categoria'].unique()))
+            df_f = df_inv[df_inv['categoria'] == cat_sel].copy()
+            df_f['lbl'] = df_f['sku'] + " - " + df_f['producto'] + " (" + df_f['marca'] + ")"
+            lbl_sel = st.selectbox("Producto Dulce", df_f['lbl'].tolist())
+            item = df_f[df_f['lbl'] == lbl_sel].iloc[0]
+
+            en_carrito = sum(i['cantidad'] for i in st.session_state.carrito if i['sku'] == item['sku'])
+            disponible = int(item['stock']) - en_carrito
+
+            st.info(f"Existencia: {item['stock']} {item['unidad']}(s) | Precio público: ${item['p_venta']:,.2f}")
+            if item['stock'] <= item['stock_min']:
+                st.warning(f"⚠️ Stock bajo: quedan {item['stock']} (mínimo {item['stock_min']})")
+
+            if disponible <= 0:
+                st.warning("Ya agregaste todo el stock disponible de este dulce al carrito.")
+            else:
+                cant = st.number_input("Cantidad", 1, disponible, 1)
+                if st.button("➕ Agregar al Carrito Dulce", use_container_width=True):
+                    existente = next((x for x in st.session_state.carrito if x['sku'] == item['sku']), None)
+                    if existente:
+                        existente['cantidad'] += int(cant)
+                        existente['subtotal'] = existente['cantidad'] * existente['precio']
+                    else:
+                        st.session_state.carrito.append({
+                            'sku': item['sku'], 'producto': item['producto'], 'categoria': item['categoria'], 'cantidad': int(cant),
+                            'precio': float(item['p_venta']), 'p_compra': float(item['p_compra']), 'subtotal': float(item['p_venta']) * int(cant)
+                        })
+                    st.rerun()
+
+            b1, b2 = st.columns(2)
+            if b1.button("↩️ Quitar último dulce", use_container_width=True) and st.session_state.carrito:
+                st.session_state.carrito.pop()
+                st.rerun()
+            if b2.button("🗑️ Vaciar Carrito", use_container_width=True):
+                st.session_state.carrito = []
+                st.rerun()
+
+        with c2:
+            if st.session_state.carrito:
+                st.subheader("Resumen de la Venta")
+                st.table(pd.DataFrame(st.session_state.carrito)[['producto', 'cantidad', 'precio', 'subtotal']])
+                total_v = sum(i['subtotal'] for i in st.session_state.carrito)
+
+                inv_ref = df_inv.set_index('sku')
+                for sku_c in dict.fromkeys(i['sku'] for i in st.session_state.carrito):
+                    if sku_c in inv_ref.index:
+                        resto = int(inv_ref.loc[sku_c, 'stock']) - sum(x['cantidad'] for x in st.session_state.carrito if x['sku'] == sku_c)
+                        minimo = int(inv_ref.loc[sku_c, 'stock_min'])
+                        if resto <= minimo: st.warning(f"⚠️ {inv_ref.loc[sku_c, 'producto']} quedará con {resto} (mínimo {minimo})")
+
+                recibido = st.number_input("Efectivo recibido", min_value=0.0, step=10.0)
+                if recibido >= total_v and recibido > 0: st.success(f"Cambio: ${recibido - total_v:,.2f}")
+
+                if st.button(f"✅ Finalizar e Imprimir (${total_v:,.2f})", type="primary", use_container_width=True):
+                    t_id = str(uuid.uuid4())[:8].upper()
+                    try:
+                        registrar_venta(st.session_state.carrito, t_id)
+                    except ValueError as e:
+                        st.error(f"⚠️ {e}"); st.stop()
+                    invalidar_cache()
+                    preparar_ticket("TICKET DULCE DE VENTA", t_id, st.session_state.carrito, total_v, recibido=recibido or None, skus=[i['sku'] for i in st.session_state.carrito])
+                    st.session_state.carrito = []
+                    st.rerun()
+            else:
+                st.caption("El carrito de dulces está vacío.")
+
+# ============================================================
+#  COMPRAS A PROVEEDOR
+# ============================================================
+elif choice == "🚚 Compras a Proveedor":
+    titulo_pagina("Surtido y Compras a Proveedores")
+    panel_ticket()
+    st.caption("Registra los dulces y productos que surte el proveedor: actualiza el inventario y genera comprobante.")
+    df_all = _df_inventario().copy()
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("Datos del surtido")
+        proveedor = st.text_input("Proveedor (ej. Ricolino, Barcel, De La Rosa)", key="proveedor_compra")
+        st.subheader("Agregar golosina")
+        cat_c = st.selectbox("Categoría", sorted(df_all['categoria'].unique()), key="cat_compra")
+        df_c = df_all[df_all['categoria'] == cat_c].copy()
+        df_c['lbl'] = df_c['sku'] + " - " + df_c['producto'] + " (" + df_c['marca'] + ")"
+        lbl_c = st.selectbox("Producto", df_c['lbl'].tolist(), key="prod_compra")
+        it = df_c[df_c['lbl'] == lbl_c].iloc[0]
+        st.info(f"Existencia actual: {it['stock']} {it['unidad']}(s) | Costo de lista: ${it['p_compra']:,.2f}")
+        k1, k2 = st.columns(2)
+        cant_c = k1.number_input("Cantidad", 1, step=1, key=f"cant_c_{it['sku']}")
+        costo_c = k2.number_input("Costo unitario", min_value=0.0, value=float(it['p_compra']), step=1.0, key=f"costo_c_{it['sku']}")
+
+        if st.button("➕ Agregar a la orden", use_container_width=True):
+            existente = next((x for x in st.session_state.carrito_compra if x['sku'] == it['sku']), None)
+            if existente:
+                existente['cantidad'] += int(cant_c)
+                existente['subtotal'] = existente['cantidad'] * existente['costo']
+                st.toast(f"Se sumaron {cant_c} a {it['producto']}")
+            else:
+                st.session_state.carrito_compra.append({
+                    'sku': it['sku'], 'producto': it['producto'], 'cantidad': int(cant_c),
+                    'costo': float(costo_c), 'subtotal': float(costo_c) * int(cant_c)
+                })
+            st.rerun()
+        if st.button("📋 Cargar automáticamente sugeridos con stock bajo", use_container_width=True):
+            ya = {x['sku'] for x in st.session_state.carrito_compra}
+            for r in df_all[df_all['stock'] <= df_all['stock_min']].itertuples():
+                if r.sku not in ya:
+                    cant = max(1, int(r.stock_min * 2 - r.stock))
+                    st.session_state.carrito_compra.append({'sku': r.sku, 'producto': r.producto, 'cantidad': cant, 'costo': float(r.p_compra), 'subtotal': float(r.p_compra) * cant})
+            st.rerun()
+        b1, b2 = st.columns(2)
+        if b1.button("↩️ Quitar último", use_container_width=True, key="q_compra") and st.session_state.carrito_compra:
+            st.session_state.carrito_compra.pop()
+            st.rerun()
+        if b2.button("🗑️ Limpiar Orden", use_container_width=True, key="l_compra"):
+            st.session_state.carrito_compra = []
+            st.rerun()
+
+    with c2:
+        if st.session_state.carrito_compra:
+            st.subheader("Resumen del Surtido")
+            st.table(pd.DataFrame(st.session_state.carrito_compra)[['producto', 'cantidad', 'costo', 'subtotal']])
+            total_c = sum(x['subtotal'] for x in st.session_state.carrito_compra)
+            st.metric("Total de la compra", f"${total_c:,.2f}")
+            actualizar = st.checkbox("Actualizar costo de compra de las golosinas", value=True)
+            if st.button(f"✅ Guardar Surtido e Imprimir (${total_c:,.2f})", type="primary", use_container_width=True):
+                if not proveedor.strip():
+                    st.error("Por favor, escribe el nombre del proveedor.")
+                else:
+                    c_id = "C-" + str(uuid.uuid4())[:6].upper()
+                    try:
+                        registrar_compra(st.session_state.carrito_compra, c_id, proveedor.strip(), actualizar)
+                    except Exception as e:
+                        st.error(f"⚠️ Error al registrar compra: {e}"); st.stop()
+                    invalidar_cache()
+                    preparar_ticket("COMPROBANTE DULCE DE COMPRA", c_id, st.session_state.carrito_compra, total_c, cliente=proveedor.strip(), tercero="Proveedor", pie="Comprobante interno de surtido")
+                    st.session_state.carrito_compra = []
+                    st.rerun()
+        else:
+            st.caption("La orden de compra está vacía.")
+
+# ============================================================
+#  3. APARTADOS
+# ============================================================
+elif choice == "📝 Apartados de Dulces":
+    titulo_pagina("Apartados para Fiestas y Piñatas")
+    panel_ticket()
+    st.caption("Reserva paquetes de dulces o piñatas para eventos. Se descuenta del inventario inmediatamente.")
+    df_inv = get_df("SELECT * FROM inventario WHERE stock > 0 ORDER BY producto")
+
+    with st.expander("➕ Crear nuevo apartado dulce", expanded=True):
+        if df_inv.empty:
+            st.warning("No hay productos con existencias para apartar.")
+        else:
+            df_inv['lbl'] = df_inv['sku'] + " - " + df_inv['producto'] + " (" + df_inv['marca'] + ")"
+            with st.form("ap_f", clear_on_submit=True):
+                f1, f2 = st.columns(2)
+                cli = f1.text_input("Nombre del cliente")
+                tel = f2.text_input("Teléfono de contacto")
+                sel = st.selectbox("Golosina / Artículo de Fiesta", df_inv['lbl'].tolist())
+                f3, f4 = st.columns(2)
+                cnt = f3.number_input("Cantidad", 1, step=1)
+                anticipo = f4.number_input("Anticipo / Enganche ($)", 0.0, step=10.0)
+                if st.form_submit_button("Guardar Apartado Dulce"):
+                    r = df_inv[df_inv['lbl'] == sel].iloc[0]
+                    total = float(r['p_venta']) * int(cnt)
+                    if not cli.strip():
+                        st.error("Ingresa el nombre del cliente.")
+                    elif cnt > r['stock']:
+                        st.error(f"Solo disponemos de {r['stock']} en stock.")
+                    elif anticipo > total:
+                        st.error("El anticipo no puede exceder el total del pedido.")
+                    else:
+                        ap_id = "AP-" + str(uuid.uuid4())[:4].upper()
+                        run_query("INSERT INTO apartados (id, cliente, telefono, fecha, sku, producto, cantidad, anticipo, total, estado) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                                  (ap_id, cli.strip(), tel, datetime.now().strftime("%Y-%m-%d"), r['sku'], r['producto'], int(cnt), anticipo, total, "ACTIVO"))
+                        run_query("UPDATE inventario SET stock = stock - %s WHERE sku = %s", (int(cnt), r['sku']))
+                        invalidar_cache()
+                        preparar_ticket("VALE DE APARTADO DULCE", ap_id, [{'producto': r['producto'], 'cantidad': int(cnt), 'precio': float(r['p_venta']), 'subtotal': total}], total, cliente=cli.strip(), anticipo=anticipo or None, skus=[r['sku']])
+                        st.rerun()
+
+    st.subheader("Apartados Dulces Activos")
+    df_ap = get_df("SELECT * FROM apartados WHERE estado = 'ACTIVO' ORDER BY fecha DESC")
+    if df_ap.empty:
+        st.info("No hay pedidos apartados actualmente.")
+    else:
+        st.dataframe(df_ap, width='stretch', hide_index=True)
+        ap_sel = st.selectbox("Selecciona pedido a liquidar", df_ap['id'] + " - " + df_ap['cliente'])
+        ap = df_ap[df_ap['id'] == ap_sel.split(" - ")[0]].iloc[0]
+        st.write(f"**{ap['producto']}** x{ap['cantidad']} | Total: ${ap['total']:,.2f} | Anticipo: ${ap['anticipo']:,.2f} | **Resta por pagar: ${ap['total'] - ap['anticipo']:,.2f}**")
+        b1, b2 = st.columns(2)
+        if b1.button("💰 Liquidar y entregar dulce", type="primary", use_container_width=True):
+            inv = get_df("SELECT categoria, p_compra FROM inventario WHERE sku = %s", (ap['sku'],))
+            cat = inv['categoria'][0] if not inv.empty else ""
+            costo = float(inv['p_compra'][0]) if not inv.empty else 0.0
+            precio = float(ap['total']) / int(ap['cantidad'])
+            now = datetime.now()
+            run_query("INSERT INTO ventas (transaccion_id, fecha, hora, sku, producto, categoria, cantidad, p_compra, p_venta, total, estado) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                      (ap['id'], now.strftime("%Y-%m-%d"), now.strftime("%H:%M"), ap['sku'], ap['producto'], cat, int(ap['cantidad']), costo, precio, float(ap['total']), "COMPLETADA"))
+            run_query("UPDATE apartados SET estado = 'LIQUIDADO' WHERE id = %s", (ap['id'],))
+            invalidar_cache()
+            preparar_ticket("TICKET DE VENTA (APARTADO LIQUIDADO)", ap['id'], [{'producto': ap['producto'], 'cantidad': int(ap['cantidad']), 'precio': precio, 'subtotal': float(ap['total'])}], float(ap['total']), cliente=ap['cliente'])
+            st.rerun()
+        if b2.button("❌ Cancelar y regresar dulce al inventario", use_container_width=True):
+            run_query("UPDATE inventario SET stock = stock + %s WHERE sku = %s", (int(ap['cantidad']), ap['sku']))
+            run_query("UPDATE apartados SET estado = 'CANCELADO' WHERE id = %s", (ap['id'],))
+            invalidar_cache()
+            if float(ap['anticipo']) > 0:
+                st.warning(f"Apartado cancelado. **Reembolsar anticipo de ${ap['anticipo']:,.2f}** a {ap['cliente']} y la mercancía regresó al inventario.")
+            else:
+                st.warning("Apartado cancelado. La mercancía ha reingresado al inventario.")
+            st.rerun()
+
+# ============================================================
+#  4. CORTE DE CAJA
+# ============================================================
+elif choice == "📊 Corte de Caja":
+    titulo_pagina("Corte de Caja y Ventas Dulces")
+    periodo = st.radio("Periodo a consultar:", ["Hoy", "Esta Semana", "Este Mes"], horizontal=True)
+
+    hoy = datetime.now()
+    if periodo == "Hoy": fecha_inicio = hoy.strftime("%Y-%m-%d")
+    elif periodo == "Esta Semana": fecha_inicio = (hoy - timedelta(days=hoy.weekday())).strftime("%Y-%m-%d")
+    else: fecha_inicio = hoy.strftime("%Y-%m-01")
+
+    df_corte = get_df("SELECT * FROM ventas WHERE fecha >= %s AND estado = 'COMPLETADA'", (fecha_inicio,))
+
+    if not df_corte.empty:
+        total_ventas = df_corte['total'].sum()
+        total_costos = (df_corte['cantidad'] * df_corte['p_compra']).sum()
+        utilidad = total_ventas - total_costos
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Ventas Totales", f"${total_ventas:,.2f}")
+        m2.metric("Costo de Dulces Vendidos", f"${total_costos:,.2f}")
+        m3.metric("Ganancia Neta Dulce", f"${utilidad:,.2f}", delta=f"{(utilidad / total_ventas) * 100:.1f}%" if total_ventas > 0 else "0%")
+
+        compras_p = get_df("SELECT COALESCE(SUM(total), 0) AS t FROM compras WHERE fecha >= %s", (fecha_inicio,))['t'][0]
+        st.caption(f"🚚 Inversión en surtido de golosinas en el periodo: **${compras_p:,.2f}**")
+
+        st.subheader("Ventas por categoría dulce")
+        por_cat = df_corte.groupby('categoria')['total'].sum().sort_values(ascending=False)
+        st.bar_chart(por_cat, color="#ff007f")
+
+        st.subheader("Detalle de tickets en el periodo")
+        st.dataframe(df_corte[['transaccion_id', 'fecha', 'hora', 'producto', 'cantidad', 'total']], width='stretch', hide_index=True)
+    else:
+        st.info(f"No hay registros de ventas desde el {fecha_inicio}")
+
+# ============================================================
+#  5. HISTORIAL
+# ============================================================
+elif choice == "📉 Historial":
+    titulo_pagina("Historial de Operaciones")
+    tv, ta, tc, tr = st.tabs(["🧾 Ventas", "📝 Apartados", "🚚 Compras", "🖨️ Reimprimir Ticket Dulce"])
+    with tv:
+        st.dataframe(get_df("SELECT * FROM ventas ORDER BY fecha DESC, hora DESC"), width='stretch', hide_index=True)
+    with ta:
+        st.dataframe(get_df("SELECT * FROM apartados ORDER BY fecha DESC"), width='stretch', hide_index=True)
+    with tc:
+        df_comp = get_df("SELECT * FROM compras ORDER BY fecha DESC, hora DESC")
+        st.dataframe(df_comp, width='stretch', hide_index=True)
+        if not df_comp.empty:
+            ids = df_comp.drop_duplicates('compra_id')
+            et = (ids['compra_id'] + " · " + ids['fecha'] + " " + ids['hora'] + " · " + ids['proveedor']).tolist()
+            sel_c = st.selectbox("Reimprimir ticket de surtido", et)
+            cid = sel_c.split(" · ")[0]
+            dc = df_comp[df_comp['compra_id'] == cid]
+            its = [{'producto': r.producto, 'cantidad': int(r.cantidad), 'costo': float(r.costo), 'subtotal': float(r.total)} for r in dc.itertuples()]
+            f_c = datetime.strptime(f"{dc['fecha'].iloc[0]} {dc['hora'].iloc[0]}", "%Y-%m-%d %H:%M").strftime("%d/%m/%Y %H:%M")
+            html_c = generar_ticket_html("TICKET DULCE DE COMPRA (COPIA)", cid, its, float(dc['total'].sum()), cliente=dc['proveedor'].iloc[0], fecha=f_c, tercero="Proveedor", pie="Comprobante interno de surtido")
+            components.html(documento_ticket(html_c), height=440 + 42 * len(its), scrolling=True)
+    with tr:
+        folios = get_df("SELECT transaccion_id, MIN(fecha) AS fecha, MIN(hora) AS hora, SUM(total) AS total FROM ventas GROUP BY transaccion_id ORDER BY fecha DESC, hora DESC LIMIT 200")
+        if folios.empty:
+            st.info("Aún no existen ventas registradas.")
+        else:
+            etiquetas = (folios['transaccion_id'] + " · " + folios['fecha'] + " " + folios['hora'] + " · $" + folios['total'].map(lambda v: f"{v:,.2f}")).tolist()
+            sel = st.selectbox("Selecciona la venta a reimprimir", etiquetas)
+            folio = sel.split(" · ")[0]
+            det = get_df("SELECT * FROM ventas WHERE transaccion_id = %s", (folio,))
+            items = [{'producto': r.producto, 'cantidad': int(r.cantidad), 'precio': float(r.p_venta), 'subtotal': float(r.total)} for r in det.itertuples()]
+            fecha_t = datetime.strptime(f"{det['fecha'][0]} {det['hora'][0]}", "%Y-%m-%d %H:%M").strftime("%d/%m/%Y %H:%M")
+            html_t = generar_ticket_html("TICKET VENTA DULCE (COPIA)", folio, items, float(det['total'].sum()), fecha=fecha_t)
+            t1, t2 = st.columns(2)
+            with t1: components.html(documento_ticket(html_t), height=440 + 42 * len(items), scrolling=True)
+            with t2: st.download_button("⬇️ Descargar ticket (HTML)", documento_ticket(html_t), file_name=f"ticket_{folio}.html", mime="text/html")
+
+# ============================================================
+#  6. ADMIN
+# ============================================================
+elif choice == "🛠 Admin Dulcería":
+    titulo_pagina("Administración del Inventario Dulce")
+    t1, t2, t3 = st.tabs(["➕ Producto nuevo / Editar", "📥 Entrada directa de mercancía", "🗑 Eliminar producto"])
+
+    with t1:
+        st.caption("Si usas un SKU existente, los datos del dulce se actualizarán.")
+        with st.form("adm"):
+            c1, c2 = st.columns(2)
+            sku = c1.text_input("SKU (ej. CHO-011, GOM-005)")
+            prod = c2.text_input("Nombre de la golosina/producto")
+            c3, c4, c5 = st.columns(3)
+            cat = c3.text_input("Categoría")
+            marca = c4.text_input("Marca / Marca Comercial")
+            unidad = c5.text_input("Unidad (Pieza, Caja, Bolsa, Paquete...)", "Pieza")
+            c6, c7, c8, c9 = st.columns(4)
+            stock = c6.number_input("Stock actual", 0, step=1)
+            smin = c7.number_input("Stock mínimo", 0, value=STOCK_MINIMO_DEFAULT, step=1)
+            pc = c8.number_input("Costo de compra ($)", 0.0, step=1.0)
+            pv = c9.number_input("Precio de venta ($)", 0.0, step=1.0)
+            if st.form_submit_button("Guardar Dulce en Inventario"):
+                if not sku.strip() or not prod.strip():
+                    st.error("El SKU y el Nombre del Producto son obligatorios.")
+                else:
+                    run_query("""INSERT INTO inventario (sku, producto, categoria, marca, unidad, stock, stock_min, p_compra, p_venta)
+                                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                 ON DUPLICATE KEY UPDATE producto=%s, categoria=%s, marca=%s, unidad=%s, stock=%s, stock_min=%s, p_compra=%s, p_venta=%s""",
+                              (sku.strip().upper(), prod.strip(), cat.strip(), marca.strip(), unidad.strip(), int(stock), int(smin), pc, pv,
+                               prod.strip(), cat.strip(), marca.strip(), unidad.strip(), int(stock), int(smin), pc, pv))
+                    invalidar_cache()
+                    st.success("¡Producto dulce guardado con éxito!")
+
+    with t2:
+        df_all = _df_inventario().copy()
+        lbls = (df_all['sku'] + " - " + df_all['producto'] + " (existencia: " + df_all['stock'].astype(str) + ")").tolist()
+        with st.form("entrada"):
+            sel = st.selectbox("Producto a ingresar", lbls)
+            cant = st.number_input("Cantidad a sumar al stock", 1, step=1)
+            if st.form_submit_button("Registrar Entrada Dulce"):
+                run_query("UPDATE inventario SET stock = stock + %s WHERE sku = %s", (int(cant), sel.split(" - ")[0]))
+                invalidar_cache()
+                st.success("Entrada registrada de forma correcta.")
+                st.rerun()
+
+    with t3:
+        df_all = _df_inventario().copy()
+        sel = st.selectbox("Seleccionar producto a borrar", (df_all['sku'] + " - " + df_all['producto']).tolist(), key="del_sel")
+        confirmar = st.checkbox("Confirmo que deseo eliminar este producto del inventario")
+        if st.button("Eliminar Golosina") and confirmar:
+            run_query("DELETE FROM inventario WHERE sku = %s", (sel.split(" - ")[0],))
+            invalidar_cache()
+            st.success("Producto eliminado del sistema.")
+            st.rerun()
